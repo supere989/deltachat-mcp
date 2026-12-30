@@ -25,6 +25,16 @@ event with its message on a recognized Core. It records an unknown unread
 digest item without dispatching it. The live event window is in memory, so
 unproven backlog after a daemon restart needs review in the Delta Chat client.
 
+The isolated `deploy/peer-acceptance.py` test runs the extracted daemon and
+Core binaries against the Chatmail Relay repository's synthetic mail fixture
+(`chatmaild.tests.manager_local_mail`). Run it with both repositories and the
+extracted binaries mounted read-only, `chatmaild/src` and aiosmtpd on the
+Python import path, Dovecot installed, an isolated loopback network namespace,
+and `/tmp` mounted as tmpfs. Pass the paths to the extracted daemon and Core as
+its two arguments. The test pairs disposable accounts and checks encrypted
+delivery both ways, live event provenance, and unknown historical provenance.
+It does not exercise the deployed Hermes gateway or device push delivery.
+
 ## Build and promote a release
 
 After CI passes and the changes land on `main`, tag that commit as
