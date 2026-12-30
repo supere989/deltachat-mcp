@@ -1,6 +1,7 @@
 """Pair and test a dedicated Hermes staging peer without opening existing accounts."""
 
 import argparse
+import asyncio
 import base64
 from contextlib import ExitStack, contextmanager
 import hashlib
@@ -11,8 +12,10 @@ import re
 import runpy
 import secrets
 import shutil
+import signal
 import socket
 import sqlite3
+import ssl
 import stat
 import subprocess
 import sys
@@ -25,6 +28,9 @@ core_rpc, expect, wait, Mcp = (
     helpers[name] for name in ("core_rpc", "expect", "wait", "Mcp")
 )
 STAGE_HOST = "dc-stage.ansrlabs.org"
+VM_LOOPBACK = "127.0.0.1"
+BRIDGE_IMAP, BRIDGE_SMTP = 10993, 10465
+STAGE_MAIL_PORTS = {BRIDGE_IMAP: 993, BRIDGE_SMTP: 465}
 STAGE_ADDRESS = re.compile(r"[a-z0-9][a-z0-9_-]{2,31}@" + re.escape(STAGE_HOST))
 LAB_ADDRESSES = ("bot@example.invalid", "peer@example.invalid")
 PAIRING = "pairing.json"
@@ -140,7 +146,13 @@ def read_pairing(path):
     return verify_pairing(json.loads(path.read_text()))
 
 
-def settings_for_stage(address):
+def settings_for_stage(address, loopback_tls=False):
+    if loopback_tls:
+        return {
+            "imapServer": VM_LOOPBACK, "imapPort": BRIDGE_IMAP, "imapSecurity": "plain",
+            "imapUser": address, "smtpServer": VM_LOOPBACK, "smtpPort": BRIDGE_SMTP,
+            "smtpSecurity": "plain", "smtpUser": address, "certificateChecks": "strict",
+        }
     return {
         "imapServer": STAGE_HOST, "imapPort": 993, "imapSecurity": "ssl", "imapUser": address,
         "smtpServer": STAGE_HOST, "smtpPort": 465, "smtpSecurity": "ssl", "smtpUser": address,
@@ -148,13 +160,119 @@ def settings_for_stage(address):
     }
 
 
-def stage_pair(core, work, bot, peer):
+def stage_pair(core, work, bot, peer, loopback_tls=False):
     stage_addresses(bot, peer)
     passwords = json.load(sys.stdin)
     expect(type(passwords) is list and len(passwords) == 2
            and all(isinstance(value, str) and value for value in passwords),
            "supply two staging mailbox passwords on stdin")
-    pair(core, work, (bot, peer), [settings_for_stage(bot), settings_for_stage(peer)], passwords)
+    pair(core, work, (bot, peer),
+         [settings_for_stage(bot, loopback_tls), settings_for_stage(peer, loopback_tls)], passwords)
+
+
+def stage_tls_context(ca_file):
+    ca_file = ca_file.resolve(strict=True)
+    expect(ca_file.is_file() and ca_file.stat().st_size <= 65536,
+           "expected the isolated VM staging CA certificate")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_verify_locations(cafile=str(ca_file))
+    return context
+
+
+async def open_stage_tls(port, context):
+    expect(port in STAGE_MAIL_PORTS.values(), "bridge destination must be local staging IMAPS or SMTPS")
+    return await asyncio.wait_for(asyncio.open_connection(
+        VM_LOOPBACK, port, ssl=context, server_hostname=STAGE_HOST, ssl_handshake_timeout=8,
+        ssl_shutdown_timeout=2,
+    ), timeout=10)
+
+
+async def relay_bytes(reader, writer):
+    while block := await reader.read(16384):
+        writer.write(block)
+        await asyncio.wait_for(writer.drain(), timeout=10)
+
+
+async def close_stream(writer):
+    writer.close()
+    try:
+        await asyncio.wait_for(writer.wait_closed(), timeout=2)
+    except (OSError, TimeoutError):
+        pass
+
+
+async def bridge_process(ca_file, duration):
+    context = stage_tls_context(ca_file)
+    stopped = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(signum, stopped.set)
+    # Prove the upstreams' TLS trust before accepting any cleartext locally.
+    for upstream in STAGE_MAIL_PORTS.values():
+        _, writer = await open_stage_tls(upstream, context)
+        await close_stream(writer)
+    active = set()
+    stats = {"accepted": 0, "closed": 0, "failed": 0, "cancelled": 0, "saturated": 0}
+
+    async def serve(reader, writer, upstream):
+        remote = None
+        try:
+            upstream_reader, remote = await open_stage_tls(upstream, context)
+            forward = asyncio.create_task(relay_bytes(reader, remote))
+            reverse = asyncio.create_task(relay_bytes(upstream_reader, writer))
+            try:
+                done, _ = await asyncio.wait((forward, reverse), return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+                stats["closed"] += 1
+            finally:
+                for task in (forward, reverse):
+                    task.cancel()
+                await asyncio.gather(forward, reverse, return_exceptions=True)
+        except asyncio.CancelledError:
+            stats["cancelled"] += 1
+            raise
+        except (OSError, TimeoutError) as exc:
+            stats["failed"] += 1
+            report("bridge_connection_failed", upstream_port=upstream, error_type=type(exc).__name__)
+        finally:
+            if remote:
+                await close_stream(remote)
+            await close_stream(writer)
+
+    def register(reader, writer, upstream):
+        if len(active) >= 16:
+            stats["saturated"] += 1
+            writer.close()
+            report("bridge_connection_refused", saturated=stats["saturated"])
+            return
+        stats["accepted"] += 1
+        task = asyncio.create_task(serve(reader, writer, upstream))
+        active.add(task)
+        task.add_done_callback(active.discard)
+
+    servers = []
+    try:
+        for local, upstream in STAGE_MAIL_PORTS.items():
+            servers.append(await asyncio.start_server(
+                lambda r, w, target=upstream: register(r, w, target), VM_LOOPBACK, local,
+                backlog=16,
+            ))
+        report("bridge_ready", tls_hostname=STAGE_HOST, imap=BRIDGE_IMAP, smtp=BRIDGE_SMTP,
+               lifetime_seconds=duration)
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=duration)
+        except TimeoutError:
+            report("bridge_expired", duration=duration)
+    finally:
+        for server in servers:
+            server.close()
+        await asyncio.gather(*(server.wait_closed() for server in servers))
+        for task in active:
+            task.cancel()
+        await asyncio.gather(*active, return_exceptions=True)
+        report("bridge_stopped", **stats)
 
 
 def prepare_gateway(work, release, record):
@@ -402,13 +520,17 @@ def lab(release, hermes_python, hermes_source):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release", type=Path, required=True)
+    parser.add_argument("--release", type=Path)
     parser.add_argument("--work", type=Path)
     parser.add_argument("--port", type=int, default=19229)
     cmds = parser.add_subparsers(dest="mode", required=True)
     pairing = cmds.add_parser("pair")
     pairing.add_argument("bot")
     pairing.add_argument("peer")
+    pairing.add_argument("--loopback-tls", action="store_true")
+    bridge = cmds.add_parser("bridge")
+    bridge.add_argument("--ca-file", type=Path, required=True)
+    bridge.add_argument("--duration", type=int, default=1800)
     cmds.add_parser("daemon")
     gateway = cmds.add_parser("gateway")
     gateway.add_argument("--pairing", type=Path, required=True)
@@ -418,6 +540,11 @@ def main():
     test = cmds.add_parser("probe")
     test.add_argument("phase", choices=("before_restart", "after_restart"))
     args = parser.parse_args()
+    if args.mode == "bridge":
+        expect(30 <= args.duration <= 3600, "bridge lifetime must be 30–3600 seconds")
+        asyncio.run(bridge_process(args.ca_file, args.duration))
+        return
+    expect(args.release is not None, "--release is required for this command")
     release = args.release.resolve(strict=True)
     expect(1024 <= args.port <= 65535, "invalid unprivileged staging port")
     if args.mode == "lab":
@@ -427,7 +554,7 @@ def main():
            "use an absolute, nonsymlink staging work directory")
     work = args.work
     if args.mode == "pair":
-        stage_pair(release_core(release), work, args.bot, args.peer)
+        stage_pair(release_core(release), work, args.bot, args.peer, args.loopback_tls)
     elif args.mode == "gateway":
         record = read_pairing(args.pairing)
         env = gateway_environment(work, release, record, token_from_env(), args.port,

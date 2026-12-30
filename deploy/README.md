@@ -50,6 +50,16 @@ inside a fresh `--work` directory. Successful SecureJoin identifies an
 accepted, key-bound, single-peer chat on both profiles. The pairing record
 contains account and chat IDs, addresses and public-key digests.
 
+Use direct TLS by default. If the bundled Core cannot load the isolated
+VM's private CA, supervise `hermes-staging.py bridge --ca-file /path/to/stage-ca.pem`
+inside the dedicated VM. The bridge listens only on `127.0.0.1` ports
+10993 and 10465 and opens strictly verified TLS to the local IMAPS and SMTPS
+endpoints with the staging hostname as SNI. Wait for `bridge_ready`, then add
+`--loopback-tls` to the `pair` command. The Core connects in plain mode only
+to those VM loopback ports. Keep the bridge running through both probes and
+stop it with the other staging processes. It stops on its own after the
+configured lifetime. Avoid using the bridge on a shared host or forwarding its ports.
+
 On the mail staging host, use the same work directory with `daemon` to open
 only the paired bot account. On the Hermes staging host, use `gateway` with
 the pairing record, a separate work directory and a loopback tunnel to the

@@ -6,9 +6,10 @@ import json
 import os
 from pathlib import Path
 import runpy
+import ssl
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 
 stage = runpy.run_path(str(Path(__file__).resolve().parents[1] / "hermes-staging.py"))
@@ -32,6 +33,18 @@ def pairing():
 
 
 class StageTests(unittest.TestCase):
+    def test_stage_transport_defaults_to_strict_and_bridge_is_local(self):
+        address = pairing()["bot_address"]
+        direct = stage["settings_for_stage"](address)
+        self.assertEqual(direct["imapSecurity"], "ssl")
+        self.assertEqual(direct["smtpSecurity"], "ssl")
+        self.assertEqual(direct["certificateChecks"], "strict")
+        bridge = stage["settings_for_stage"](address, loopback_tls=True)
+        self.assertEqual(bridge["imapServer"], "127.0.0.1")
+        self.assertEqual(bridge["smtpServer"], "127.0.0.1")
+        self.assertEqual((bridge["imapPort"], bridge["smtpPort"]), (10993, 10465))
+        self.assertEqual((bridge["imapUser"], bridge["smtpUser"]), (address, address))
+
     def test_core_vcard_can_have_folded_crlf_key_lines(self):
         key = b"public-key-fixture" * 3
         data = base64.b64encode(key).decode()
@@ -39,6 +52,13 @@ class StageTests(unittest.TestCase):
         vcard = "BEGIN:VCARD\r\n" + value + "\r\nEND:VCARD\r\n"
         actual = stage["key_digest"](lambda *_args: vcard, 1, 2)
         self.assertEqual(actual, hashlib.sha256(key).hexdigest())
+
+    def test_missing_staging_ca_fails_before_bridge_uses_local_ports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ca_file = Path(tmp) / "malformed-ca"
+            ca_file.write_text("malformed CA")
+            with self.assertRaises(ssl.SSLError):
+                stage["stage_tls_context"](ca_file)
 
     def test_stage_addresses_and_reciprocal_keys_are_required(self):
         record = pairing()
@@ -78,6 +98,20 @@ class StageTests(unittest.TestCase):
             for path in work.rglob("*"):
                 if path.is_file():
                     self.assertNotIn("s" * 40, path.read_text())
+
+
+class TlsEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dial_uses_fixed_loopback_and_the_tls_stage_name(self):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        connect = AsyncMock(return_value=("reader", "writer"))
+        with patch("asyncio.open_connection", connect):
+            with self.assertRaisesRegex(RuntimeError, "staging IMAPS or SMTPS"):
+                await stage["open_stage_tls"](443, context)
+            self.assertEqual(await stage["open_stage_tls"](993, context), ("reader", "writer"))
+        connect.assert_awaited_once_with(
+            "127.0.0.1", 993, ssl=context, server_hostname="dc-stage.ansrlabs.org",
+            ssl_handshake_timeout=8, ssl_shutdown_timeout=2,
+        )
 
 
 if __name__ == "__main__":
