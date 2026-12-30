@@ -35,6 +35,31 @@ its two arguments. The test pairs disposable accounts and checks encrypted
 delivery both ways, live event provenance, and unknown historical provenance.
 It does not exercise the deployed Hermes gateway or device push delivery.
 
+For a staging-only Hermes check, use `deploy/hermes-staging.py` from the
+checkout beside `deploy/peer-acceptance.py`. The helper uses MCP revision
+`2026-07-28`, checked 2026-12-30. Its `lab` command uses the same loopback
+mail fixture with a compatible Hermes source tree and interpreter, and checks
+encrypted `/help` in both directions before and after restarting the daemon
+and gateway. Deploy and supervise the normal gateway services separately.
+
+The `pair` command requires two dedicated mailboxes already permitted on
+`dc-stage.ansrlabs.org`, with certificate verification on port 993 and
+port 465. Supply their passwords as a two-element JSON array on standard
+input using the site's secret manager. Keep Core's private staging state
+inside a fresh `--work` directory. Successful SecureJoin identifies an
+accepted, key-bound, single-peer chat on both profiles. The pairing record
+contains account and chat IDs, addresses and public-key digests.
+
+On the mail staging host, use the same work directory with `daemon` to open
+only the paired bot account. On the Hermes staging host, use `gateway` with
+the pairing record, a separate work directory and a loopback tunnel to the
+daemon. The helper configures the one approved peer and enables the built-in
+`/help` command. Supply `DELTACHAT_MCP_TOKEN` from the secret manager to
+both processes and to the test runner. No credential is needed in the profile
+configuration. Send the `probe before_restart` and `probe after_restart`
+canaries from the mail staging host. Record the active service identities,
+the native lock owner and the Hermes log and ledger for both probes.
+
 ## Build and promote a release
 
 After CI passes and the changes land on `main`, tag that commit as

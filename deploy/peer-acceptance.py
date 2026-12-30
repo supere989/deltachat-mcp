@@ -15,8 +15,6 @@ import time
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-from chatmaild.tests.manager_local_mail import LocalMail
-
 PROTOCOL = "2026-07-28"
 INCOMING = "dc://events/incoming"
 BOT = "bot@example.invalid"
@@ -79,7 +77,7 @@ def configure(call, mail, name, address):
     return account
 
 
-def accept_peer(bot, bot_account):
+def accept_peer(bot, bot_account, peer_address=PEER):
     deadline = time.monotonic() + PHASE_TIMEOUT
     while (remaining := deadline - time.monotonic()) > 0:
         message = bot("get_next_event", timeout=remaining)
@@ -87,8 +85,8 @@ def accept_peer(bot, bot_account):
         if (message["contextId"] == bot_account and event["kind"] == "SecurejoinInviterProgress"
                 and event["progress"] == 1000):
             contact = event["contactId"]
-            expect(bot("get_contact", bot_account, contact)["address"] == PEER,
-                   "SecureJoin resolved an unexpected synthetic peer")
+            expect(bot("get_contact", bot_account, contact)["address"].casefold() == peer_address,
+                   "SecureJoin resolved an unexpected peer")
             chat_id = bot("create_chat_by_contact_id", bot_account, contact)
             chat = bot("get_full_chat_by_id", bot_account, chat_id)
             expect(chat["isContactRequest"] is False and chat["canSend"] is True,
@@ -103,9 +101,12 @@ class Mcp:
         self.auth = {"Authorization": f"Bearer {token}"}
         self.ids = count(1)
 
-    def status(self):
+    def status_payload(self):
         with urlopen(Request(f"{self.base}/status", headers=self.auth), timeout=5) as response:
-            return json.load(response)["core"]
+            return json.load(response)
+
+    def status(self):
+        return self.status_payload()["core"]
 
     def request(self, method, name, params):
         request_id = next(self.ids)
@@ -218,6 +219,8 @@ def round_trip(mcp, peer, peer_account, peer_chat, bot_chat, mail):
 
 
 def run(daemon, core):
+    from chatmaild.tests.manager_local_mail import LocalMail
+
     expect({name for _, name in socket.if_nameindex()} == {"lo"},
            "run with a loopback-only network namespace")
     expect(any(line.split()[1:3] == ["/tmp", "tmpfs"]
