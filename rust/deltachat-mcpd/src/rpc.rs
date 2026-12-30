@@ -6,7 +6,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     time::Duration,
 };
@@ -27,6 +27,9 @@ use crate::{chat, events::Events};
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_PENDING: usize = 33; // At most 32 tool RPCs plus one event poll.
 const MAX_RESTARTS: u64 = 5;
+// The packaged wheel is hash-locked. Only versions whose inbound and outbound
+// behavior has been reviewed may supply mandatory-encryption provenance.
+const MANDATORY_ENCRYPTION_CORE: &str = "v2.73.0";
 #[cfg(not(test))]
 const RESTART_BACKOFF: Duration = Duration::from_secs(1);
 #[cfg(test)]
@@ -46,6 +49,7 @@ pub struct Core(Arc<State>);
 struct State {
     account: u32,
     active: Mutex<Option<Connection>>,
+    mandatory_encryption: AtomicBool,
     stats: Arc<RpcStats>,
     pub events: Arc<Events>,
 }
@@ -214,6 +218,7 @@ impl Core {
         let core = Self(Arc::new(State {
             account: config.account_id,
             active: Mutex::new(None),
+            mandatory_encryption: AtomicBool::new(false),
             stats: Arc::default(),
             events: Arc::default(),
         }));
@@ -225,6 +230,10 @@ impl Core {
 
     pub fn account(&self) -> u32 {
         self.0.account
+    }
+
+    pub(crate) fn mandatory_encryption(&self) -> bool {
+        self.0.mandatory_encryption.load(Relaxed)
     }
 
     pub(crate) fn events(&self) -> &Arc<Events> {
@@ -245,6 +254,7 @@ impl Core {
         json!({
             "ready": self.0.active.lock().unwrap().is_some(),
             "native_pid": (pid != 0).then_some(pid),
+            "mandatory_encryption": self.mandatory_encryption(),
             "calls": stats.calls.load(Relaxed),
             "ok": stats.ok.load(Relaxed),
             "failed": stats.failed.load(Relaxed),
@@ -324,6 +334,7 @@ impl Core {
             }
         }
         *self.0.active.lock().unwrap() = None;
+        self.0.mandatory_encryption.store(false, Relaxed);
         connection.closed.cancel();
         if !io.is_finished() {
             let _ = io.await;
@@ -337,6 +348,8 @@ impl Core {
     }
 
     async fn start_account(&self, connection: &Connection) -> Result<()> {
+        let system: Value = connection.call("get_system_info", json!([])).await?;
+        let mandatory_encryption = system["deltachat_core_version"] == MANDATORY_ENCRYPTION_CORE;
         let ids: Vec<u32> = connection.call("get_all_account_ids", json!([])).await?;
         if ids != [self.account()] {
             bail!("native account store must contain exactly the specified account ID");
@@ -345,7 +358,16 @@ impl Core {
         if account["kind"] != "Configured" {
             bail!("the specified native account is unconfigured");
         }
+        if mandatory_encryption {
+            let error: Option<String> = connection.call(
+                "get_migration_error", json!([self.account()]),
+            ).await?;
+            if error.is_some() {
+                bail!("Delta Chat core reported an account migration error");
+            }
+        }
         connection.call::<Value>("start_io", json!([self.account()])).await?;
+        self.0.mandatory_encryption.store(mandatory_encryption, Relaxed);
         Ok(())
     }
 

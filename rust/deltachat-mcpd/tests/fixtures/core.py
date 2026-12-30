@@ -26,9 +26,7 @@ def contact(contact_id, address):
         "id": contact_id,
         "address": address,
         "displayName": "Fixture sender",
-        "isKeyContact": True,
         "isBlocked": False,
-        "e2eeAvail": True,
     }
 
 
@@ -41,18 +39,19 @@ def chat(chat_id):
         "isDeviceChat": False,
         "isContactRequest": False,
         "isMuted": False,
-        "isEncrypted": chat_id == 12,
         "freshMessageCounter": 1,
         "contactIds": [10],
     }
 
 
 def result_for(method, params):
+    if method == "get_system_info":
+        return {"deltachat_core_version": "v2.73.0"}
     if method == "get_all_account_ids":
         return [1]
     if method == "get_account_info":
         return {"kind": "Configured"}
-    if method in {"start_io", "stop_io"}:
+    if method in {"start_io", "stop_io", "get_migration_error"}:
         return None
     if method == "get_chatlist_entries":
         return [12] if params[1] == 2 else []
@@ -70,15 +69,18 @@ def result_for(method, params):
             "sender": contact(10, "fixture@example.test"),
             "timestamp": 1,
             "text": "real fixture input",
-            "showPadlock": True,
+            "error": None,
+            "isEdited": False,
+            "downloadState": "Done",
+            "viewType": "Text",
             "isInfo": False,
         }
     if method == "get_fresh_msg_cnt":
         return 1
     if method == "check_email_validity":
         return "@" in params[0]
-    if method == "lookup_contact_id_by_addr":
-        return None
+    if method == "list_transports":
+        return [{"addr": "self@example.test"}]
     if method == "get_contacts":
         address = params[2]
         if address == "ambiguous@example.test":
@@ -86,9 +88,8 @@ def result_for(method, params):
         return [contact(10, address)] if address == "fixture@example.test" else []
     if method == "get_blocked_contacts":
         return []
-    if method == "get_config":
-        assert params[1] == "force_encryption"
-        return "1"
+    if method == "can_send":
+        return params[1] == 12
     if method == "create_chat_by_contact_id":
         assert params[1] == 10
         return 12

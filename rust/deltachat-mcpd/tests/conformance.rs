@@ -339,7 +339,8 @@ async fn modern_listen_stream_delivers_only_real_native_incoming_events() {
     let response = body_json(data).await;
     let value: Value = serde_json::from_str(response["result"]["contents"][0]["text"].as_str().expect(&response.to_string())).unwrap();
     assert_eq!(value["messages"][0]["id"], 42);
-    assert_eq!(value["messages"][0]["is_encrypted"], true);
+    assert!(value["messages"][0]["is_encrypted"].is_null());
+    assert_eq!(value["messages"][0]["verified_live_receipt"], true);
     assert_eq!(value["messages"][0]["sender_addr"], "fixture@example.test");
     drop(r); // closing the stream cancels the subscription
     let v: Value = s.http.get(&s.status_url).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
@@ -362,8 +363,11 @@ async fn native_tools_enforce_address_and_encryption_contract() {
     assert_eq!(r["structuredContent"]["chats"][0]["addr"], "fixture@example.test");
     let r = s.call("get_messages", json!({"chat_id": 12, "limit": 1})).await;
     assert_eq!(r["structuredContent"]["messages"][0]["id"], 42);
+    assert!(r["structuredContent"]["messages"][0]["is_encrypted"].is_null());
+    assert_eq!(r["structuredContent"]["messages"][0]["verified_live_receipt"], false);
     let r = s.call("get_unread_digest", json!({})).await;
     assert_eq!(r["structuredContent"]["chats"][0]["messages"][0]["id"], 42);
+    assert_eq!(r["structuredContent"]["chats"][0]["messages"][0]["verified_live_receipt"], false);
     let r = s.call("send_message", json!({"addr": "no-key@example.test", "text": "reply"})).await;
     assert_eq!(r["isError"], true);
     assert!(r["content"][0]["text"].as_str().unwrap().contains("SecureJoin"));

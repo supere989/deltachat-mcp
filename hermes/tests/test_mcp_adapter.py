@@ -144,6 +144,16 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         await self.adapter._refresh(client, catch_up=False)
         self.adapter.handle_message.assert_awaited_once()
 
+    async def test_unknown_history_does_not_claim_id_or_dispatch(self):
+        # A digest has no fresh receive provenance. An event with that ID can
+        # still arrive after the digest as the Core event reader catches up.
+        history = self.message(is_encrypted=None, verified_live_receipt=True)
+        await self.adapter._dispatch(history)
+        self.adapter.handle_message.assert_not_awaited()
+        self.assertEqual(self.adapter.mcp_counts["encryption_unknown"], 1)
+        await self.adapter._dispatch(history, from_event=True)
+        self.adapter.handle_message.assert_awaited_once()
+
     async def test_ambiguous_send_is_not_replayed(self):
         client = SimpleNamespace(call_tool=AsyncMock(side_effect=TimeoutError))
         self.adapter._client = client

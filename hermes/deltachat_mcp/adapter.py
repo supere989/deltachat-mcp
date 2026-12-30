@@ -161,7 +161,7 @@ class McpDeltaChatAdapter(BasePlatformAdapter):
             self._record("incoming_event_gap")
             catch_up = True
         self._gap = gap
-        messages = {(msg["chat_id"], msg["id"]): msg for msg in snapshot["messages"]}
+        messages = {(msg["chat_id"], msg["id"]): (msg, True) for msg in snapshot["messages"]}
         if catch_up:
             self._record("catch_up")
             digest = await asyncio.wait_for(client.call_tool("get_unread_digest", {}), timeout=15)
@@ -169,13 +169,20 @@ class McpDeltaChatAdapter(BasePlatformAdapter):
                 raise RuntimeError("unread digest failed")
             for chat in digest.structured_content["chats"]:
                 for msg in chat["messages"]:
-                    messages.setdefault((chat["chat_id"], msg["id"]), msg)
-        for msg in sorted(messages.values(), key=lambda value: value["id"]):
-            await self._dispatch(msg)
+                    messages.setdefault((chat["chat_id"], msg["id"]), (msg, False))
+        for msg, from_event in sorted(messages.values(), key=lambda item: item[0]["id"]):
+            await self._dispatch(msg, from_event=from_event)
 
-    async def _dispatch(self, msg: dict) -> None:
+    async def _dispatch(self, msg: dict, *, from_event: bool = False) -> None:
         chat_id, message_id = msg["chat_id"], msg["id"]
         if (chat_id, message_id) in self._seen:
+            return
+        encrypted = msg.get("is_encrypted")
+        verified_event = encrypted is None and from_event and msg.get("verified_live_receipt") is True
+        if encrypted is None and not verified_event:
+            # A digest can race the prospective live event. Count the unknown
+            # observation without claiming the ID as processed in the ledger.
+            self._record("encryption_unknown", chat_id=chat_id, message_id=message_id)
             return
         prior = await asyncio.to_thread(self._ledger.claim, chat_id, message_id)
         if prior is not None:
@@ -194,7 +201,7 @@ class McpDeltaChatAdapter(BasePlatformAdapter):
                 chat_id != self._settings.peer_chat_id
                 or chat_type not in {"single", "100", "dm"}
                 or sender.casefold() != self._settings.peer
-                or msg.get("is_encrypted") is not True
+                or (encrypted is not True and not verified_event)
                 or msg.get("is_contact_request") is not False
             ):
                 decision = "outside_accepted_peer"

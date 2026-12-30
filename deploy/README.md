@@ -10,7 +10,20 @@ Delta Chat peer ↔ native Core ↔ Rust MCP daemon ↔ Hermes Delta Chat plugin
 
 The MCP implementation targets `2026-07-28` and retains the older
 initialize-based HTTP flow. The current protocol revision was checked on
-2026-11-23. [MCP versioning](https://modelcontextprotocol.io/specification/versioning)
+2026-12-30. [MCP versioning](https://modelcontextprotocol.io/specification/versioning)
+
+Release 0.0.2 bundles Delta Chat Core 2.73.0. The archive smoke test exercises
+native startup, MCP reads and a local Saved Messages round trip in an offline
+account. Staging still needs the encrypted peer exchange through Hermes
+described below, with an account copy kept for rollback across Core versions.
+
+Core 2.73.0 enforces encryption for new messages. It can retain old cleartext
+history and no longer reports a per-message padlock over JSON-RPC. MCP labels
+history without that field as unknown. The Hermes adapter accepts an encrypted
+text event from the configured peer when the daemon has correlated the fresh
+event with its message on a recognized Core. It records an unknown unread
+digest item without dispatching it. The live event window is in memory, so
+unproven backlog after a daemon restart needs review in the Delta Chat client.
 
 ## Build and promote a release
 

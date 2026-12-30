@@ -1,13 +1,13 @@
 [package]
 name = "deltachat-mcpd"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 description = "DeltaChat MCP server: dual-era Streamable HTTP (MCP 2026-07-28 + legacy initialize)"
 license = "MIT"
 publish = false
 
 [dependencies]
-rmcp = { version = "=3.11.0", features = ["server", "macros", "transport-streamable-http-server"] }
+rmcp = { version = "=3.17.1", features = ["server", "macros", "transport-streamable-http-server"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "fs", "sync", "time", "process", "io-util"] }
 tokio-util = "0.7"

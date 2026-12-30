@@ -8,7 +8,7 @@ from pathlib import Path
 import anyio
 import httpx2
 import pytest
-from deltachat2 import IOTransport, Rpc, SpecialContactId
+from deltachat2 import IOTransport, Rpc
 from mcp import Client, StdioServerParameters
 
 from deltachat_mcp.rpc import CoreError, DeltaChatRPC
@@ -36,8 +36,7 @@ def isolated_env(tmp_path):
 
 @pytest.fixture
 def configured_env(isolated_env):
-    # Setting configured_addr on a fresh core creates its offline, test-only
-    # pseudo transport. No mailbox credentials or external recipients are used.
+    # The native test transport configures the account without network access.
     with IOTransport(
         accounts_dir=isolated_env["DC_ACCOUNTS"],
         rpc_executable=str(VENV_BIN / "deltachat-rpc-server"),
@@ -45,10 +44,8 @@ def configured_env(isolated_env):
     ) as transport:
         rpc = Rpc(transport)
         account_id = rpc.add_account()
-        rpc.set_config(account_id, "configured_addr", "test@example.invalid")
+        transport.call("add_pseudo_transport", account_id, "test@example.invalid")
         assert rpc.is_configured(account_id)
-        assert rpc.get_config(account_id, "force_encryption") == "1"
-        assert rpc.lookup_contact_id_by_addr(account_id, "test@example.invalid") == SpecialContactId.SELF
     return isolated_env
 
 

@@ -1,6 +1,6 @@
 //! Owns a Delta Chat account and serves its chat tools and incoming events over MCP.
 //!
-//! MCP revision checked: 2026-07-28 (current), on 2026-11-23. Modern requests are served
+//! MCP revision checked: 2026-07-28 (current), on 2026-12-30. Modern requests are served
 //! statelessly; a legacy `initialize` (2025-11-25 and earlier) gets an `Mcp-Session-Id` session.
 //!
 //! The HTTP router shares one supervised native Core and one event buffer across MCP handlers.

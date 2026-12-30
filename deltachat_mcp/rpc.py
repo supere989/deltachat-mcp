@@ -143,6 +143,8 @@ class DeltaChatRPC:
             raise CoreError("Could not start deltachat-rpc-server") from None
         self._transport = transport
         rpc = Rpc(transport)
+        if rpc.get_system_info().get("deltachat_core_version") != "v2.73.0":
+            raise CoreError("Install the supported Delta Chat Core 2.73.0")
 
         account_ids = rpc.get_all_account_ids()
         if len(account_ids) > 1:
@@ -157,8 +159,11 @@ class DeltaChatRPC:
         if configured and self.backup:
             raise CoreError("Use an unconfigured account directory for a second-device transfer")
         if configured and self.address:
-            configured_address = rpc.get_account_info(account_id).addr
-            if not configured_address or configured_address.casefold() != self.address.casefold():
+            configured_addresses = {
+                setting["addr"].casefold()
+                for setting in transport.call("list_transports", account_id)
+            }
+            if self.address.casefold() not in configured_addresses:
                 raise CoreError("DC_ADDR does not match the configured account")
         if not configured:
             if self.backup:
@@ -174,6 +179,8 @@ class DeltaChatRPC:
 
         if not rpc.is_configured(account_id):
             raise CoreError("Delta Chat account configuration did not complete")
+        if transport.call("get_migration_error", account_id) is not None:
+            raise CoreError("Delta Chat core reported an account migration error")
         rpc.start_io(account_id)
         self._rpc = rpc
         self._account_id = account_id

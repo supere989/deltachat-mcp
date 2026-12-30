@@ -1,14 +1,15 @@
 [project]
 name = "deltachat-mcp"
-version = "0.2.0"
+version = "0.2.1"
 description = "Model Context Protocol (MCP) server for Delta Chat — let AI send/receive encrypted messages"
 authors = [{ name = "Your Name", email = "you@example.com" }]
 license = { text = "MIT" }
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "deltachat2[full]>=2.58.0",
-    "mcp>=2.3.0",
+    "deltachat2==2.58.0",
+    "deltachat-rpc-server==2.73.0",
+    "mcp>=2.4.1",
     "aiohttp>=3.9.0",
     "python-dotenv>=1.0.0",
     "websockets>=12.0"

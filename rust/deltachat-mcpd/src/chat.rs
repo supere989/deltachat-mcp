@@ -59,7 +59,7 @@ struct Chat {
     is_device_chat: bool,
     is_contact_request: bool,
     is_muted: bool,
-    is_encrypted: bool,
+    is_encrypted: Option<bool>,
     // Supplied by get_full_chat_by_id, omitted by get_basic_chat_info.
     #[serde(default)]
     contact_ids: Vec<u32>,
@@ -84,9 +84,9 @@ impl Chat {
 struct Contact {
     id: u32,
     address: String,
-    is_key_contact: bool,
+    is_key_contact: Option<bool>,
     is_blocked: bool,
-    e2ee_avail: bool,
+    e2ee_avail: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -108,7 +108,11 @@ struct NativeMessage {
     is_info: bool,
     #[serde(default)]
     is_bot: bool,
-    show_padlock: bool,
+    show_padlock: Option<bool>,
+    error: Option<String>,
+    is_edited: Option<bool>,
+    download_state: Option<String>,
+    view_type: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -126,7 +130,8 @@ pub(crate) struct Message {
     is_outgoing: bool,
     is_info: bool,
     is_bot: bool,
-    is_encrypted: bool,
+    is_encrypted: Option<bool>,
+    verified_live_receipt: bool,
     is_contact_request: bool,
     is_muted: bool,
 }
@@ -156,6 +161,7 @@ impl NativeMessage {
             is_info: self.is_info,
             is_bot: self.is_bot,
             is_encrypted: self.show_padlock,
+            verified_live_receipt: false,
             is_contact_request: chat.is_contact_request,
             is_muted: chat.is_muted,
         }
@@ -239,9 +245,17 @@ async fn contact_id_for_address(core: &Core, address: &str, require_encryption: 
         "Provide a valid email address",
     );
     let account = core.account();
-    // Use the single-ID lookup only for self. A remote address can have several keys.
-    let lookup: Option<u32> = core.call("lookup_contact_id_by_addr", json!([account, normalized])).await?;
-    if lookup == Some(SELF) {
+    let is_self = if core.mandatory_encryption() {
+        let transports: Vec<Value> = core.call("list_transports", json!([account])).await?;
+        transports.iter().any(|transport| {
+            transport["addr"].as_str().is_some_and(|addr| addr.to_lowercase() == normalized)
+        })
+    } else {
+        // A remote address can have several keys. Only trust the reserved ID.
+        let lookup: Option<u32> = core.call("lookup_contact_id_by_addr", json!([account, normalized])).await?;
+        lookup == Some(SELF)
+    };
+    if is_self {
         return Ok(SELF);
     }
     let contacts: Vec<Contact> = core.call("get_contacts", json!([account, 0, normalized])).await?;
@@ -251,16 +265,29 @@ async fn contact_id_for_address(core: &Core, address: &str, require_encryption: 
         .collect::<Vec<_>>();
     let mut keys = contacts.iter()
         .chain(&blocked)
-        .filter(|contact| contact.is_key_contact && contact.address.to_lowercase() == normalized);
+        .filter(|contact| {
+            // 2.73 searches key-contacts only. Include blocked matches to
+            // avoid silently choosing between people sharing an address.
+            contact.is_key_contact.unwrap_or_else(|| core.mandatory_encryption())
+                && contact.address.to_lowercase() == normalized
+        });
     if let Some(contact) = keys.next() {
         ensure!(keys.next().is_none(), "Multiple key contacts match this address. Choose a chat_id.");
         ensure!(!contact.is_blocked, "The matching contact is blocked");
-        ensure!(contact.e2ee_avail, "The contact's encryption key is missing. Complete SecureJoin in Delta Chat first.");
+        ensure!(
+            contact.e2ee_avail.unwrap_or_else(|| core.mandatory_encryption()),
+            "The contact's encryption key is missing. Complete SecureJoin in Delta Chat first.",
+        );
         return Ok(contact.id);
     }
     ensure!(blocked.is_empty(), "The matching contact is blocked");
-    let forced: Option<String> = core.call("get_config", json!([account, "force_encryption"])).await?;
-    if require_encryption || forced.as_deref() != Some("0") {
+    let classic_allowed = if require_encryption || core.mandatory_encryption() {
+        false
+    } else {
+        let forced: Option<String> = core.call("get_config", json!([account, "force_encryption"])).await?;
+        forced.as_deref() == Some("0")
+    };
+    if !classic_allowed {
         bail!("No encryption key is available for this address. Scan the contact's SecureJoin QR code in Delta Chat, then retry with the address or chat_id.");
     }
     core.call("create_contact", json!([account, normalized, null])).await
@@ -278,8 +305,18 @@ pub(crate) async fn send_message(core: &Core, args: SendMessage) -> Result<CallT
         _ => bail!("Provide either a positive chat_id or addr"),
     };
     if args.require_encryption {
-        let chat = basic_chat(core, chat_id).await?;
-        ensure!(chat.is_encrypted, "The chat is unencrypted. Complete SecureJoin in Delta Chat first.");
+        if core.mandatory_encryption() {
+            ensure!(
+                core.call::<bool>("can_send", json!([account, chat_id])).await?,
+                "Delta Chat cannot send to this chat. Complete SecureJoin in Delta Chat first.",
+            );
+        } else {
+            let chat = basic_chat(core, chat_id).await?;
+            ensure!(
+                chat.is_encrypted == Some(true),
+                "The chat is unencrypted. Complete SecureJoin in Delta Chat first.",
+            );
+        }
     }
     let message_id: u32 = core.call(
         "misc_send_text_message", json!([account, chat_id, args.text]),
@@ -345,5 +382,16 @@ pub(crate) async fn incoming_message(core: &Core, chat_id: u32, msg_id: u32) -> 
         return Ok(None);
     }
     let chat = basic_chat(core, chat_id).await?;
-    Ok((!chat.special()).then(|| msg.summary(&chat)))
+    if chat.special() {
+        return Ok(None);
+    }
+    let verified_live_receipt = core.mandatory_encryption()
+        && msg.show_padlock.is_none()
+        && msg.error.is_none()
+        && msg.is_edited == Some(false)
+        && msg.download_state.as_deref() == Some("Done")
+        && msg.view_type.as_deref() == Some("Text");
+    let mut summary = msg.summary(&chat);
+    summary.verified_live_receipt = verified_live_receipt;
+    Ok(Some(summary))
 }

@@ -17,16 +17,21 @@ Sending by address uses a unique matching contact with an available encryption
 key. If the account requires encryption and the contact has no usable key,
 scan the contact's SecureJoin QR code in Delta Chat before retrying. If more
 than one key contact matches, choose the intended chat with `chat_id`.
-Addresses without a key contact use classic mail only when the account allows it.
+Delta Chat Core 2.73.0 requires encryption and cannot create a contact from an
+address alone.
 Sending to one of your own configured addresses opens Saved Messages.
 
 ## Install
 
 With Python 3.11 or newer in an activated virtual environment, run
-`pip install .` from the checkout. The `deltachat2[full]` dependency installs the
-matching `deltachat-rpc-server` package. Keep the environment activated so the
+`pip install .` from the checkout. The package pins the `deltachat2` API wrapper
+and Delta Chat Core separately. The wrapper's `full` extra would select the
+older Core that shipped with the wrapper. Keep the environment activated so the
 shell can find the installed console script. The server first looks for the
 native executable beside its Python interpreter, then on `PATH`.
+
+The message history's `is_encrypted` field is null when Core cannot verify the
+encryption of an individual stored message.
 
 ## Start with a dedicated account
 
@@ -59,7 +64,7 @@ desktop profiles for credentials.
   it on loopback and use stdio where local process isolation is needed.
 
 The server supports MCP revision **2026-07-28** and the older initialize and
-session flow through the MCP SDK. Versioning checked on **2026-11-22**.
+session flow through the MCP SDK. Versioning checked on **2026-12-30**.
 [MCP versioning](https://modelcontextprotocol.io/specification/versioning)
 
 ## Configure by second-device transfer
